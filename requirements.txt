@@ -1,0 +1,6 @@
+streamlit
+replicate
+openai
+opencv-python-headless
+pillow
+numpy
