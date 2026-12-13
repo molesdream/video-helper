@@ -1,0 +1,191 @@
+import streamlit as st
+import subprocess
+import tempfile
+import os
+import cv2
+import numpy as np
+import replicate
+from openai import OpenAI
+
+st.set_page_config(page_title="随身视频预处理站", page_icon="🎬", layout="centered")
+st.title("🎬 自媒体视频预处理站")
+st.caption("电脑 & 手机浏览器通用 | 云端算力不占本地硬盘")
+
+# 侧边栏 API 配置
+with st.sidebar:
+    st.header("🔑 API 密钥设置")
+    llm_provider = st.selectbox("选择大模型 (文案/辅助)", ["DeepSeek", "通义千问 (Qwen)"])
+    llm_key = st.text_input(f"{llm_provider} API Key", type="password")
+    
+    st.divider()
+    replicate_token = st.text_input("Replicate Token (AI无痕去水印)", type="password", placeholder="r8_...")
+    if replicate_token:
+        os.environ["REPLICATE_API_TOKEN"] = replicate_token
+    st.info("💡 抽帧、补帧与规格统一功能无需任何 API Key，直接免费使用。")
+
+tab1, tab2, tab3, tab4 = st.tabs(["✨ AI去水印", "🎞️ 抽帧/补帧", "📐 规格统一", "✍️ AI文案"])
+
+# ==================== 1. AI 无痕去水印 ====================
+with tab1:
+    st.subheader("AI 无痕去水印（固定台标 / 浮动区域）")
+    wm_file = st.file_uploader("选择视频 (建议 1080P 以下，50MB 以内)", type=["mp4", "mov"], key="wm")
+    
+    if wm_file:
+        tfile = tempfile.NamedTemporaryFile(delete=False, suffix=".mp4")
+        tfile.write(wm_file.read())
+        video_path = tfile.name
+        
+        cap = cv2.VideoCapture(video_path)
+        ret, frame = cap.read()
+        cap.release()
+        
+        if ret:
+            h, w, _ = frame.shape
+            frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            
+            st.write("拖动滑块框住水印（浮动水印请将红框拉大覆盖其活动范围）：")
+            c1, c2 = st.columns(2)
+            with c1:
+                x = st.slider("左起位置 X (%)", 0, 95, 70)
+                box_w = st.slider("框选宽度 (%)", 5, 100 - x, 25)
+            with c2:
+                y = st.slider("顶部位置 Y (%)", 0, 95, 5)
+                box_h = st.slider("框选高度 (%)", 5, 100 - y, 10)
+            
+            x1, y1 = int(w * x / 100), int(h * y / 100)
+            x2, y2 = int(w * (x + box_w) / 100), int(h * (y + box_h) / 100)
+            
+            preview = frame_rgb.copy()
+            cv2.rectangle(preview, (x1, y1), (x2, y2), (255, 0, 0), max(3, int(w/250)))
+            st.image(preview, caption=f"红框内将被 AI 擦除 ({w}x{h})", use_container_width=True)
+            
+            if st.button("🚀 开始 AI 无痕去水印", type="primary", use_container_width=True):
+                if not replicate_token:
+                    st.error("请先在左上角打开侧边栏，填入 Replicate API Token！")
+                else:
+                    with st.spinner("云端 GPU 正在逐帧修复画面，约需 30-60 秒..."):
+                        mask = np.zeros((h, w), dtype=np.uint8)
+                        mask[y1:y2, x1:x2] = 255
+                        mask_path = tempfile.NamedTemporaryFile(delete=False, suffix=".png").name
+                        cv2.imwrite(mask_path, mask)
+                        try:
+                            output_url = replicate.run(
+                                "sczhou/propainter:d27b104c512c56749864319b04f3d6731f8236f631d5263f80f5807479893d7d",
+                                input={"video": open(video_path, "rb"), "mask": open(mask_path, "rb"), "fp16": True}
+                            )
+                            st.success("✅ 去水印完成！")
+                            st.video(output_url)
+                            st.markdown(f"### [⬇️ 点击保存无水印视频到手机/电脑]({output_url})")
+                        except Exception as e:
+                            st.error(f"处理失败：{e}")
+
+# ==================== 2. 抽帧 / 补帧 ====================
+with tab2:
+    st.subheader("自动抽帧（防搬运） / 自动加帧（丝滑补帧）")
+    fps_file = st.file_uploader("上传视频", type=["mp4", "mov", "mkv"], key="fps")
+    
+    if fps_file:
+        tfile = tempfile.NamedTemporaryFile(delete=False, suffix=".mp4")
+        tfile.write(fps_file.read())
+        in_path = tfile.name
+        
+        mode = st.radio("处理模式", ["自动抽帧（每隔 N 帧抽 1 帧，不改时长）", "自动补帧（光流插值提升流畅度）"])
+        if "抽帧" in mode:
+            drop_n = st.slider("每隔多少帧抽掉 1 帧？（推荐 8~15）", 3, 30, 10)
+            if st.button("⚡ 执行抽帧", type="primary", use_container_width=True):
+                out_path = tempfile.NamedTemporaryFile(delete=False, suffix="_drop.mp4").name
+                with st.spinner("云端处理中..."):
+                    subprocess.run([
+                        "ffmpeg", "-y", "-i", in_path,
+                        "-vf", f"select='mod(n,{drop_n})',setpts=N/FRAME_RATE/TB",
+                        "-c:v", "libx264", "-crf", "21", "-preset", "veryfast", "-c:a", "copy", out_path
+                    ])
+                with open(out_path, "rb") as f:
+                    st.download_button("⬇️ 下载抽帧视频", f, "dropped.mp4", "video/mp4", use_container_width=True)
+        else:
+            target_fps = st.selectbox("目标帧率", [30, 60], index=1)
+            if st.button("✨ 执行补帧", type="primary", use_container_width=True):
+                out_path = tempfile.NamedTemporaryFile(delete=False, suffix="_interp.mp4").name
+                with st.spinner("光流补帧计算中，请耐心等待..."):
+                    subprocess.run([
+                        "ffmpeg", "-y", "-i", in_path,
+                        "-vf", f"minterpolate=fps={target_fps}:mi_mode=blend",
+                        "-c:v", "libx264", "-crf", "21", "-preset", "veryfast", "-c:a", "copy", out_path
+                    ])
+                with open(out_path, "rb") as f:
+                    st.download_button("⬇️ 下载补帧视频", f, f"interp_{target_fps}fps.mp4", "video/mp4", use_container_width=True)
+
+# ==================== 3. 规格统一化 ====================
+with tab3:
+    st.subheader("一键统一视频规格（1080P 以下标准 MP4）")
+    std_files = st.file_uploader("可同时选多个素材批量处理", type=["mp4", "mov", "mkv", "avi", "ts"], accept_multiple_files=True, key="std")
+    
+    res_choice = st.selectbox("目标分辨率与比例", [
+        "1080x1920 (9:16 竖屏 1080P)",
+        "720x1280 (9:16 竖屏 720P)",
+        "1920x1080 (16:9 横屏 1080P)",
+        "1280x720 (16:9 横屏 720P)"
+    ])
+    fit_mode = st.selectbox("比例不一致时", ["保留完整画面 + 加黑边", "自动居中裁剪填满画面"])
+    c_a, c_b = st.columns(2)
+    with c_a:
+        out_fps = st.selectbox("统一帧率", [30, 60], index=0)
+    with c_b:
+        crf_val = st.slider("清晰度 (越小越清，推荐21)", 18, 28, 21)
+
+    if std_files and st.button("🔄 开始批量标准化", type="primary", use_container_width=True):
+        target_w, target_h = map(int, res_choice.split(" ")[0].split("x"))
+        if "黑边" in fit_mode:
+            scale_filter = f"scale={target_w}:{target_h}:force_original_aspect_ratio=decrease,pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2:black"
+        else:
+            scale_filter = f"scale={target_w}:{target_h}:force_original_aspect_ratio=increase,crop={target_w}:{target_h}"
+        vf_chain = f"{scale_filter},fps={out_fps},format=yuv420p"
+        
+        for idx, file in enumerate(std_files):
+            with st.spinner(f"正在转换 ({idx+1}/{len(std_files)}): {file.name}..."):
+                t_in = tempfile.NamedTemporaryFile(delete=False, suffix=os.path.splitext(file.name)[1])
+                t_in.write(file.read())
+                t_out = tempfile.NamedTemporaryFile(delete=False, suffix=".mp4").name
+                subprocess.run([
+                    "ffmpeg", "-y", "-i", t_in.name, "-vf", vf_chain,
+                    "-c:v", "libx264", "-crf", str(crf_val), "-preset", "veryfast",
+                    "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
+                    "-c:a", "aac", "-b:a", "192k", "-ar", "44100", t_out
+                ])
+                with open(t_out, "rb") as f:
+                    st.download_button(
+                        f"⬇️ 下载：{os.path.splitext(file.name)[0]}_标准.mp4",
+                        f, f"{os.path.splitext(file.name)[0]}_标准.mp4", "video/mp4",
+                        key=f"dl_{idx}", use_container_width=True
+                    )
+        st.success("🎉 全部转换完成，可直接导入剪映！")
+
+# ==================== 4. AI 爆款文案助手 ====================
+with tab4:
+    st.subheader("自媒体标题 & 话题标签生成")
+    topic = st.text_area("简单描述你的视频内容（例如：日本大阪街头偶遇超治愈流浪猫）")
+    if st.button("💡 生成爆款标题与标签", type="primary", use_container_width=True):
+        if not llm_key:
+            st.error(f"请先在左上角侧边栏填入 {llm_provider} 的 API Key！")
+        elif not topic.strip():
+            st.warning("请先输入视频内容描述。")
+        else:
+            with st.spinner(f"正在调用 {llm_provider} 创作中..."):
+                try:
+                    if llm_provider == "DeepSeek":
+                        client = OpenAI(api_key=llm_key, base_url="https://deepseek.com")
+                        model_name = "deepseek-chat"
+                    else:
+                        client = OpenAI(api_key=llm_key, base_url="https://aliyuncs.com")
+                        model_name = "qwen-plus"
+                        
+                    resp = client.chat.completions.create(
+                        model=model_name,
+                        messages=[
+                            {"role": "system", "content": "你是资深短视频运营专家，请根据用户描述生成5个高点击率抖音/小红书/视频号爆款标题，以及10个精准流量话题标签。"},
+                            {"role": "user", "content": topic}
+                        ]
+                    )
+                    st.markdown(resp.choices[0].message.content)
+                except Exception as e:
+                    st.error(f"调用失败，请检查 Key 是否正确或余额是否充足：{e}")
