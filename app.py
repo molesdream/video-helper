@@ -4,14 +4,15 @@ import tempfile
 import os
 import cv2
 import numpy as np
+from PIL import Image
 import replicate
 from openai import OpenAI
+from streamlit_drawable_canvas import st_canvas
 
 st.set_page_config(page_title="随身视频预处理站", page_icon="🎬", layout="centered")
 st.title("🎬 自媒体视频预处理站")
 st.caption("电脑 & 手机浏览器通用 | 云端算力不占本地硬盘")
 
-# 侧边栏 API 配置
 with st.sidebar:
     st.header("🔑 API 密钥设置")
     llm_provider = st.selectbox("选择大模型 (文案/辅助)", ["DeepSeek", "通义千问 (Qwen)"])
@@ -25,9 +26,9 @@ with st.sidebar:
 
 tab1, tab2, tab3, tab4 = st.tabs(["✨ AI去水印", "🎞️ 抽帧/补帧", "📐 规格统一", "✍️ AI文案"])
 
-# ==================== 1. AI 无痕去水印 ====================
+# ==================== 1. AI 无痕去水印 (直接画框版) ====================
 with tab1:
-    st.subheader("AI 无痕去水印（固定台标 / 浮动区域）")
+    st.subheader("AI 无痕去水印（直接在画面上拖出红框即可）")
     wm_file = st.file_uploader("选择视频 (建议 1080P 以下，50MB 以内)", type=["mp4", "mov"], key="wm")
     
     if wm_file:
@@ -40,32 +41,46 @@ with tab1:
         cap.release()
         
         if ret:
-            h, w, _ = frame.shape
+            orig_h, orig_w, _ = frame.shape
             frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            bg_img = Image.fromarray(frame_rgb)
             
-            st.write("拖动滑块框住水印（浮动水印请将红框拉大覆盖其活动范围）：")
-            c1, c2 = st.columns(2)
-            with c1:
-                x = st.slider("左起位置 X (%)", 0, 95, 70)
-                box_w = st.slider("框选宽度 (%)", 5, 100 - x, 25)
-            with c2:
-                y = st.slider("顶部位置 Y (%)", 0, 95, 5)
-                box_h = st.slider("框选高度 (%)", 5, 100 - y, 10)
+            # 适配屏幕宽度的画布尺寸
+            canvas_w = min(orig_w, 680)
+            scale_ratio = orig_w / canvas_w
+            canvas_h = int(orig_h / scale_ratio)
             
-            x1, y1 = int(w * x / 100), int(h * y / 100)
-            x2, y2 = int(w * (x + box_w) / 100), int(h * (y + box_h) / 100)
+            st.info("👇 **操作方法**：直接在下方图片上按住鼠标（或手指）拖动，画一个红框把水印完全罩住（画错了点画布左下角垃圾桶清空重画）。")
             
-            preview = frame_rgb.copy()
-            cv2.rectangle(preview, (x1, y1), (x2, y2), (255, 0, 0), max(3, int(w/250)))
-            st.image(preview, caption=f"红框内将被 AI 擦除 ({w}x{h})", use_container_width=True)
+            canvas_result = st_canvas(
+                fill_color="rgba(255, 0, 0, 0.35)",
+                stroke_width=2,
+                stroke_color="#FF0000",
+                background_image=bg_img,
+                update_streamlit=True,
+                height=canvas_h,
+                width=canvas_w,
+                drawing_mode="rect",
+                key="wm_canvas",
+            )
             
             if st.button("🚀 开始 AI 无痕去水印", type="primary", use_container_width=True):
                 if not replicate_token:
                     st.error("请先在左上角打开侧边栏，填入 Replicate API Token！")
+                elif canvas_result.json_data is None or len(canvas_result.json_data["objects"]) == 0:
+                    st.warning("请先在画面上拖动鼠标画出一个红框罩住水印！")
                 else:
                     with st.spinner("云端 GPU 正在逐帧修复画面，约需 30-60 秒..."):
-                        mask = np.zeros((h, w), dtype=np.uint8)
-                        mask[y1:y2, x1:x2] = 255
+                        mask = np.zeros((orig_h, orig_w), dtype=np.uint8)
+                        for obj in canvas_result.json_data["objects"]:
+                            left = int(obj["left"] * scale_ratio)
+                            top = int(obj["top"] * scale_ratio)
+                            w_box = int(obj["width"] * obj["scaleX"] * scale_ratio)
+                            h_box = int(obj["height"] * obj["scaleY"] * scale_ratio)
+                            x1, y1 = max(0, left), max(0, top)
+                            x2, y2 = min(orig_w, left + w_box), min(orig_h, top + h_box)
+                            mask[y1:y2, x1:x2] = 255
+                            
                         mask_path = tempfile.NamedTemporaryFile(delete=False, suffix=".png").name
                         cv2.imwrite(mask_path, mask)
                         try:
@@ -189,3 +204,6 @@ with tab4:
                     st.markdown(resp.choices[0].message.content)
                 except Exception as e:
                     st.error(f"调用失败，请检查 Key 是否正确或余额是否充足：{e}")
+
+  
+                        
