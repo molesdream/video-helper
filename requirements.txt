@@ -4,3 +4,4 @@ openai
 opencv-python-headless
 pillow
 numpy
+streamlit-drawable-canvas
