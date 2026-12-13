@@ -26,7 +26,7 @@ with st.sidebar:
 
 tab1, tab2, tab3, tab4 = st.tabs(["✨ AI去水印", "🎞️ 抽帧/补帧", "📐 规格统一", "✍️ AI文案"])
 
-# ==================== 1. AI 无痕去水印 (直接画框版) ====================
+# ==================== 1. AI 无痕去水印 ====================
 with tab1:
     st.subheader("AI 无痕去水印（直接在画面上拖出红框即可）")
     wm_file = st.file_uploader("选择视频 (建议 1080P 以下，50MB 以内)", type=["mp4", "mov"], key="wm")
@@ -45,7 +45,6 @@ with tab1:
             frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             bg_img = Image.fromarray(frame_rgb)
             
-            # 适配屏幕宽度的画布尺寸
             canvas_w = min(orig_w, 680)
             scale_ratio = orig_w / canvas_w
             canvas_h = int(orig_h / scale_ratio)
@@ -94,9 +93,9 @@ with tab1:
                         except Exception as e:
                             st.error(f"处理失败：{e}")
 
-# ==================== 2. 抽帧 / 补帧 ====================
+# ==================== 2. 抽帧 / 补帧 (音画绝对同步版) ====================
 with tab2:
-    st.subheader("自动抽帧（防搬运） / 自动加帧（丝滑补帧）")
+    st.subheader("自动抽帧（音画严格同步） / 自动补帧")
     fps_file = st.file_uploader("上传视频", type=["mp4", "mov", "mkv"], key="fps")
     
     if fps_file:
@@ -104,19 +103,28 @@ with tab2:
         tfile.write(fps_file.read())
         in_path = tfile.name
         
-        mode = st.radio("处理模式", ["自动抽帧（每隔 N 帧抽 1 帧，不改时长）", "自动补帧（光流插值提升流畅度）"])
+        mode = st.radio("处理模式", ["自动抽帧（丢弃部分冗余帧并自动补齐时间戳，口型100%对齐）", "自动补帧（提升至高帧率更丝滑）"])
         if "抽帧" in mode:
-            drop_n = st.slider("每隔多少帧抽掉 1 帧？（推荐 8~15）", 3, 30, 10)
-            if st.button("⚡ 执行抽帧", type="primary", use_container_width=True):
+            # 通过先降帧率再升回30fps，物理抽掉部分画面帧同时保持精确时间戳，彻底杜绝音画不同步
+            drop_level = st.selectbox("抽帧强度选择", [
+                "轻度抽帧（每秒抽掉约 3 帧，肉眼几乎无感，防搬运推荐）",
+                "中度抽帧（每秒抽掉约 6 帧，轻微抽帧感）",
+                "重度抽帧（每秒抽掉约 10 帧，明显定格抽帧感）"
+            ])
+            mid_fps = 27 if "轻度" in drop_level else (24 if "中度" in drop_level else 20)
+            
+            if st.button("⚡ 执行音画同步抽帧", type="primary", use_container_width=True):
                 out_path = tempfile.NamedTemporaryFile(delete=False, suffix="_drop.mp4").name
-                with st.spinner("云端处理中..."):
+                with st.spinner("云端处理中，保持口型绝对同步..."):
                     subprocess.run([
                         "ffmpeg", "-y", "-i", in_path,
-                        "-vf", f"select='mod(n,{drop_n})',setpts=N/FRAME_RATE/TB",
-                        "-c:v", "libx264", "-crf", "21", "-preset", "veryfast", "-c:a", "copy", out_path
+                        "-vf", f"fps={mid_fps},fps=30",
+                        "-c:v", "libx264", "-crf", "21", "-preset", "veryfast",
+                        "-c:a", "aac", "-b:a", "192k", "-async", "1", out_path
                     ])
+                st.success("✅ 抽帧完成！总时长与口型已完全锁定对齐。")
                 with open(out_path, "rb") as f:
-                    st.download_button("⬇️ 下载抽帧视频", f, "dropped.mp4", "video/mp4", use_container_width=True)
+                    st.download_button("⬇️ 下载抽帧视频", f, "dropped_sync.mp4", "video/mp4", use_container_width=True)
         else:
             target_fps = st.selectbox("目标帧率", [30, 60], index=1)
             if st.button("✨ 执行补帧", type="primary", use_container_width=True):
@@ -125,23 +133,27 @@ with tab2:
                     subprocess.run([
                         "ffmpeg", "-y", "-i", in_path,
                         "-vf", f"minterpolate=fps={target_fps}:mi_mode=blend",
-                        "-c:v", "libx264", "-crf", "21", "-preset", "veryfast", "-c:a", "copy", out_path
+                        "-c:v", "libx264", "-crf", "21", "-preset", "veryfast",
+                        "-c:a", "aac", "-b:a", "192k", out_path
                     ])
                 with open(out_path, "rb") as f:
                     st.download_button("⬇️ 下载补帧视频", f, f"interp_{target_fps}fps.mp4", "video/mp4", use_container_width=True)
 
-# ==================== 3. 规格统一化 ====================
+# ==================== 3. 规格统一化 (强制横竖屏转换版) ====================
 with tab3:
-    st.subheader("一键统一视频规格（1080P 以下标准 MP4）")
+    st.subheader("一键统一视频规格（强制转换横屏/竖屏 & 1080P 以下）")
     std_files = st.file_uploader("可同时选多个素材批量处理", type=["mp4", "mov", "mkv", "avi", "ts"], accept_multiple_files=True, key="std")
     
     res_choice = st.selectbox("目标分辨率与比例", [
-        "1080x1920 (9:16 竖屏 1080P)",
-        "720x1280 (9:16 竖屏 720P)",
         "1920x1080 (16:9 横屏 1080P)",
-        "1280x720 (16:9 横屏 720P)"
+        "1280x720 (16:9 横屏 720P)",
+        "1080x1920 (9:16 竖屏 1080P)",
+        "720x1280 (9:16 竖屏 720P)"
     ])
-    fit_mode = st.selectbox("比例不一致时", ["保留完整画面 + 加黑边", "自动居中裁剪填满画面"])
+    fit_mode = st.selectbox("竖屏变横屏（或比例不一致）时如何处理？", [
+        "保留完整画面 + 左右/上下加黑边",
+        "自动居中放大裁剪填满画面（无黑边）"
+    ])
     c_a, c_b = st.columns(2)
     with c_a:
         out_fps = st.selectbox("统一帧率", [30, 60], index=0)
@@ -151,9 +163,17 @@ with tab3:
     if std_files and st.button("🔄 开始批量标准化", type="primary", use_container_width=True):
         target_w, target_h = map(int, res_choice.split(" ")[0].split("x"))
         if "黑边" in fit_mode:
-            scale_filter = f"scale={target_w}:{target_h}:force_original_aspect_ratio=decrease,pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2:black"
+            scale_filter = (
+                f"scale=w={target_w}:h={target_h}:force_original_aspect_ratio=decrease,"
+                f"pad=w={target_w}:h={target_h}:x=(ow-iw)/2:y=(oh-ih)/2:color=black,"
+                f"setsar=1"
+            )
         else:
-            scale_filter = f"scale={target_w}:{target_h}:force_original_aspect_ratio=increase,crop={target_w}:{target_h}"
+            scale_filter = (
+                f"scale=w={target_w}:h={target_h}:force_original_aspect_ratio=increase,"
+                f"crop=w={target_w}:h={target_h},"
+                f"setsar=1"
+            )
         vf_chain = f"{scale_filter},fps={out_fps},format=yuv420p"
         
         for idx, file in enumerate(std_files):
@@ -162,7 +182,9 @@ with tab3:
                 t_in.write(file.read())
                 t_out = tempfile.NamedTemporaryFile(delete=False, suffix=".mp4").name
                 subprocess.run([
-                    "ffmpeg", "-y", "-i", t_in.name, "-vf", vf_chain,
+                    "ffmpeg", "-y", "-i", t_in.name,
+                    "-vf", vf_chain,
+                    "-metadata:s:v:0", "rotate=0",
                     "-c:v", "libx264", "-crf", str(crf_val), "-preset", "veryfast",
                     "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
                     "-c:a", "aac", "-b:a", "192k", "-ar", "44100", t_out
@@ -191,19 +213,3 @@ with tab4:
                         client = OpenAI(api_key=llm_key, base_url="https://deepseek.com")
                         model_name = "deepseek-chat"
                     else:
-                        client = OpenAI(api_key=llm_key, base_url="https://aliyuncs.com")
-                        model_name = "qwen-plus"
-                        
-                    resp = client.chat.completions.create(
-                        model=model_name,
-                        messages=[
-                            {"role": "system", "content": "你是资深短视频运营专家，请根据用户描述生成5个高点击率抖音/小红书/视频号爆款标题，以及10个精准流量话题标签。"},
-                            {"role": "user", "content": topic}
-                        ]
-                    )
-                    st.markdown(resp.choices[0].message.content)
-                except Exception as e:
-                    st.error(f"调用失败，请检查 Key 是否正确或余额是否充足：{e}")
-
-  
-                        
