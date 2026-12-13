@@ -105,7 +105,6 @@ with tab2:
         
         mode = st.radio("处理模式", ["自动抽帧（丢弃部分冗余帧并自动补齐时间戳，口型100%对齐）", "自动补帧（提升至高帧率更丝滑）"])
         if "抽帧" in mode:
-            # 通过先降帧率再升回30fps，物理抽掉部分画面帧同时保持精确时间戳，彻底杜绝音画不同步
             drop_level = st.selectbox("抽帧强度选择", [
                 "轻度抽帧（每秒抽掉约 3 帧，肉眼几乎无感，防搬运推荐）",
                 "中度抽帧（每秒抽掉约 6 帧，轻微抽帧感）",
@@ -213,3 +212,4 @@ with tab4:
                         client = OpenAI(api_key=llm_key, base_url="https://deepseek.com")
                         model_name = "deepseek-chat"
                     else:
+                        client = OpenAI(api_key=llm_key, base_url="https://aliyuncs.com")
