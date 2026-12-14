@@ -3,6 +3,7 @@ import subprocess
 import tempfile
 import os
 import re
+import hmac
 import cv2
 import numpy as np
 from PIL import Image
@@ -11,6 +12,31 @@ from openai import OpenAI
 from streamlit_drawable_canvas import st_canvas
 
 st.set_page_config(page_title="随身视频预处理站", page_icon="🎬", layout="centered")
+
+
+# ==================== 访问密码 ====================
+# 密码保存在 Streamlit 的 Secrets 里（APP_PASSWORD），不要写进代码，因为 GitHub 仓库是公开的。
+def check_password():
+    if st.session_state.get("_authed"):
+        return True
+    try:
+        correct = str(st.secrets["APP_PASSWORD"])
+    except Exception:
+        st.error("尚未设置访问密码：请在 Streamlit 应用的 Secrets 中添加 APP_PASSWORD。")
+        return False
+    st.title("🔒 请输入访问密码")
+    pwd = st.text_input("访问密码", type="password", placeholder="输入后按回车")
+    if pwd:
+        if hmac.compare_digest(pwd.encode("utf-8"), correct.encode("utf-8")):
+            st.session_state["_authed"] = True
+            st.rerun()
+        else:
+            st.error("密码错误")
+    return False
+
+
+if not check_password():
+    st.stop()
 
 
 # ==================== 通用工具函数 ====================
