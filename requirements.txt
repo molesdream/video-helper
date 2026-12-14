@@ -1,7 +1,7 @@
 streamlit
-replicate
-openai
 opencv-python-headless
-pillow
 numpy
+Pillow
+replicate>=1.0.0
+openai
 streamlit-drawable-canvas
